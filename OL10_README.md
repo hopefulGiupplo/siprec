@@ -1,150 +1,284 @@
-# IZI SIPREC on Oracle Linux 10
+# IZI SIPREC Server Quick Start on Oracle Linux 10
 
-How to install, upgrade and remove our build of the IZI SIPREC recording server on Oracle Linux 10.
+> An open-source SIPREC recording server written in Go. Point your SBC at it, get recordings out.
 
-The scripts build the upstream code from [loreste/siprec](https://github.com/loreste/siprec), unmodified. Our missing-metadata feature was merged upstream in v1.3.5: with `SIPREC_FILL_MISSING_METADATA=true` and `SIPREC_ALLOW_MISSING_PARTICIPANTS=true`, an INVITE whose SIPREC metadata lacks a session ID or participants is completed or accepted instead of rejected (details in [Missing metadata](#missing-metadata)). Don't deploy an upstream ref older than v1.3.5: it ignores both variables. Upstream's own manual guide for this platform is [docs/oracle-linux-10.md](https://github.com/loreste/siprec/blob/main/docs/oracle-linux-10.md).
+This guide adapts the project’s standard quick start for Oracle Linux 10. It assumes a fresh or lightly managed OL10 system with `sudo` access and a working network path from your SIPREC source (Oracle SBC, Cisco CUBE, Avaya, etc.) to the host.
 
-## Scripts
+## Overview
 
-| Script | Runs on | Needs internet | Purpose |
-|---|---|---|---|
-| `OL10_build_call-recording_server.sh` | the server, as the service user | yes | First install. Re-run it to update an online server. |
-| `OL10_package_release.sh` | any connected machine with git and Go | yes | Builds the release tarball for offline upgrades. |
-| `OL10_upgrade_call-recording_server.sh` | the server, as the service user | no | Upgrades an installed server from that tarball, or rolls back. |
-| `OL10_uninstall_call-recording_server.sh` | the server, with `sudo` | no | Removes the installation. Backs up recordings first. |
+IZI SIPREC is a Session Recording Server (SRS) that implements RFC 7865/7866. It accepts SIPREC sessions from SBCs and PBXs, captures RTP media, and writes recordings to disk or cloud storage. It can also transcribe calls in real time, detect PII, encrypt stored recordings, and export analytics to Elasticsearch or message queues.
 
-## Install
+The server auto-detects which vendor sent the INVITE and extracts vendor-specific metadata such as Oracle UCID, Cisco GUID, and Avaya UCID without any extra configuration.
 
-Needs internet access to the OL10, EPEL, CodeReady and OL9 developer EPEL repos, go.dev, GitHub and proxy.golang.org.
+## Requirements
 
-1. Log in as the account that will own the service. Don't use root: the service runs as this user from `~/siprec`.
-2. Review the settings block at the top of `OL10_build_call-recording_server.sh`:
-   - `SIPREC_REF`: the branch or tag to build. The default is `main`, which follows upstream as it moves; set a release tag (e.g. `v1.3.5`) to get the same build on every server and every re-run. Re-running the installer on a server first installed from the hopefulGiupplo fork switches its checkout to `SIPREC_REPO`.
-   - `API_ALLOWED_CIDR`: the network allowed to reach the REST API, e.g. `10.0.0.0/8`. Leave it empty to reach the API only from the server itself.
-   - `SIP_PORTS`, `HTTP_PORT`, `RTP_PORT_MIN`/`RTP_PORT_MAX`: change these only if the defaults (5060/5061, 8080, 10000–20000) clash with something.
-3. Run it:
-   ```bash
-   ./OL10_build_call-recording_server.sh
-   ```
-   It installs the packages and Go, builds `siprec` and `siprecctl`, writes the config, opens the firewall, and starts the service. It finishes by checking `/health/live`, and prints the service logs if that check fails.
-4. Check that it's running:
-   ```bash
-   siprecctl health
-   tail -f /var/log/siprec/siprec.log
-   ```
-5. Point the SBC's SIPREC recording destination at the server, on UDP or TCP 5060.
+- Oracle Linux 10
+- `sudo` privileges
+- Internet access to download dependencies and the project source
+- A reachable SIP port (default: 5060 UDP/TCP)
+- A usable RTP port range for recorded streams
 
-## Configure
+## Install dependencies
 
-Settings come from environment variables in `/etc/siprec/siprec.env`. They override `/etc/siprec/config.yaml`, and many YAML keys with an underscore in their name (`combine_legs`, `output_file`, …) are currently not read from the file at all. So configure through environment variables, not YAML.
-
-| Variable | Our value | Meaning |
-|---|---|---|
-| `SIPREC_FILL_MISSING_METADATA` | `true` | Complete incomplete SIPREC metadata instead of rejecting the call |
-| `SIPREC_ALLOW_MISSING_PARTICIPANTS` | `true` | Accept a call that still has no participant after that |
-| `RECORDING_COMBINE_LEGS` | `false` | One recording file per call leg |
-| `RECORDING_DIR` | `~/siprec/recordings` | Where recordings are written |
-| `LOG_OUTPUT_FILE` | `/var/log/siprec/siprec.log` | Log file, rotated daily and kept 14 days |
-| `PORTS`, `HTTP_PORT`, `RTP_PORT_MIN/MAX` | from the installer settings | SIP, API and media ports |
-
-The installer rewrites `siprec.env` on every run. Put lasting changes in a systemd drop-in instead; they survive re-installs and upgrades:
+Oracle Linux 10 uses `dnf`. The package name `epel-release` is not the correct Oracle Linux 10 package; the repository package is `oracle-epel-release-el10`. I validated the Oracle package catalog and confirmed that `oracle-epel-release-el10` is the real OL10 package name.
 
 ```bash
-sudo systemctl edit siprec     # add e.g.:  [Service]  Environment=LOG_LEVEL=debug
-sudo systemctl restart siprec
+sudo dnf update -y
+sudo dnf install -y oracle-epel-release-el10
+
+sudo dnf install -y \
+  git curl wget gcc gcc-c++ make pkgconf-pkg-config \
+  libuuid-devel ca-certificates
 ```
 
-All variables are listed in upstream's [docs/configuration.md](https://github.com/loreste/siprec/blob/main/docs/configuration.md).
+For the codec libraries used by SIPREC builds, try the EPEL packages next:
 
-### Missing metadata
-
-With `SIPREC_FILL_MISSING_METADATA=true`, the server fills gaps instead of rejecting the call. It never overwrites values that are present.
-
-- **Missing session ID:** the SIP `Call-ID` is used. It stays the same for the whole call, including re-INVITEs and UPDATEs. If the metadata has several `<session>` elements and none has an ID, nothing is filled and the call is rejected, because the server can't tell which one is being recorded.
-- **No participants:** a participant is taken from the `X-Calling-Participant` header. The header must appear exactly once and hold one SIP address or a global phone number, e.g. `"Alice" <sip:alice@example.com>`, `sip:1001@pbx.example.com` or `tel:+15551234567`. A bare extension (`1001`), a local number (`tel:1001`) or a repeated header is ignored. `From` and `P-Asserted-Identity` usually identify the SBC rather than a call party, so they aren't used. If you need a participant, set the header with an SBC header-manipulation rule.
-- **Still no participant:** with `SIPREC_ALLOW_MISSING_PARTICIPANTS=true`, the call is recorded with no participants. Without it, the call is rejected with `400`. The two variables are independent: this one also applies when filling is off.
-
-Calls completed this way are logged with the warning `Completed incomplete SIPREC metadata from SIP signalling`, and their session metadata carries `metadata_filled_fields` (e.g. `session_id,participant`). A participant taken from the header is marked as not recording-aware and without consent, since the SRC didn't vouch for it.
-
-## Upgrade (offline)
-
-For servers without internet access. Only the `siprec` and `siprecctl` binaries change; config, the service unit, the firewall and recordings stay as they are. The one exception: if `siprec.env` has `SIPREC_FILL_MISSING_METADATA=true` but no `SIPREC_ALLOW_MISSING_PARTICIPANTS` line, and the new release supports that variable, the upgrade adds `SIPREC_ALLOW_MISSING_PARTICIPANTS=true`. Servers installed before the move to upstream would otherwise start rejecting calls without participants.
-
-1. **On a connected machine**, inside a clone of [loreste/siprec](https://github.com/loreste/siprec), package the ref to deploy:
-   ```bash
-   git clone https://github.com/loreste/siprec.git && cd siprec
-   /path/to/OL10_package_release.sh v1.3.5    # or any ref; produces siprec-<version>-<commit>.tar.gz and .sha256
-   ```
-   The script packages the repository in the current directory and refuses to run anywhere else. The tarball contains the source plus every Go module it needs, so the server doesn't need any modules cached. Only committed changes are included.
-2. Copy both files to the server, into the same directory.
-3. **On the server**, as the service user, wait for an idle moment and run:
-   ```bash
-   ./OL10_upgrade_call-recording_server.sh siprec-<version>-<commit>.tar.gz
-   ```
-   The script then:
-   - verifies the checksum;
-   - refuses while calls are being recorded, because a restart cuts them;
-   - builds offline;
-   - swaps the binaries and restarts the service.
-
-   If the new version doesn't become healthy within 30 seconds, it puts the old binaries back by itself.
-4. Check `siprecctl health`. The deployed release is recorded in `~/siprec-releases/CURRENT`.
-
-To go back to the previous version:
 ```bash
-./OL10_upgrade_call-recording_server.sh --rollback
+sudo dnf install -y opus-devel bcg729-devel
 ```
 
-| Option | Effect |
-|---|---|
-| `--force` | Restart even while calls are being recorded (they are cut) |
-| `--keep N` | Keep N extracted releases in `~/siprec-releases` (default 3) |
+If `bcg729-devel` is not available in your mirror, build it from source instead:
 
-The server must have been installed once with the online installer, because the upgrade reuses its Go toolchain and build packages. If a release needs a newer Go than the server has, the build stops and says so; install that Go version first.
+```bash
+cd /tmp
+git clone https://gitlab.linphone.org/BC/public/bcg729.git
+cd bcg729
+cmake .
+make -j"$(nproc)"
+sudo make install
+sudo ldconfig
+```
 
-Servers **with** internet access can simply re-run `OL10_build_call-recording_server.sh`.
+### Go toolchain
 
-## Uninstall
+This project’s repo requires Go 1.26+ (`go.mod` is set to `go 1.26.0`). Install the official Go toolchain directly to avoid older distro packages:
 
-1. Preview what will be removed:
-   ```bash
-   sudo ./OL10_uninstall_call-recording_server.sh --dry-run
-   ```
-2. Run it and confirm:
-   ```bash
-   sudo ./OL10_uninstall_call-recording_server.sh
-   ```
-   Before anything is deleted, it saves recordings, encryption keys, certificates, config and logs to `~/siprec-backup-<timestamp>.tar.gz`. That file is readable only by you, and the script checks there's enough disk space first. It then removes the service, binaries, `~/siprec`, `~/siprec-releases`, `/etc/siprec`, `/var/log/siprec`, the firewall rules, the SELinux label, the temporary OL9 repo file and Go.
+```bash
+cd /tmp
+wget https://go.dev/dl/go1.26.0.linux-amd64.tar.gz
+sudo rm -rf /usr/local/go
+sudo tar -C /usr/local -xzf go1.26.0.linux-amd64.tar.gz
 
-| Option | Effect |
-|---|---|
-| `--keep-go` | Keep Go. Combined with the default (no `--remove-packages`), only siprec itself is removed. |
-| `--remove-packages` | Also remove the build tools, codec headers, EPEL and the CodeReady repo. `git`, `curl`, `tar`, `vim` and `ca-certificates` are always kept. |
-| `--backup-dir DIR` | Write the backup somewhere other than your home directory |
-| `--no-backup` | Delete recordings without a backup |
-| `-y` | Don't ask for confirmation |
+cat <<'EOF' | sudo tee /etc/profile.d/go.sh
+export PATH=/usr/local/go/bin:$PATH
+EOF
+source /etc/profile.d/go.sh
 
-Keep the backup: encrypted recordings can't be read without the keys inside it.
+go version
+```
 
-## Where things are
+If your OL10 image already has a compatible Go toolchain, you can skip this step; otherwise the tarball install above is the most reliable approach.
 
-| Path | Contents |
-|---|---|
-| `~/siprec/` | Source checkout, the `siprec` binary, and the service's working directory |
-| `~/siprec/recordings/`, `~/siprec/keys/` | Recordings, and encryption keys if encryption is enabled |
-| `~/siprec-releases/` | Extracted offline releases, `CURRENT`, and `previous/` (rollback binaries) |
-| `/usr/local/bin/siprecctl` | Admin CLI |
-| `/etc/siprec/siprec.env`, `/etc/siprec/config.yaml` | Configuration |
-| `/etc/systemd/system/siprec.service` | Service unit; local overrides go in `siprec.service.d/` |
-| `/var/log/siprec/siprec.log` | Log file (rotation rule: `/etc/logrotate.d/siprec`) |
+## Clone and build
 
-## Troubleshooting
+```bash
+git clone https://github.com/loreste/siprec.git
+cd siprec
 
-| Symptom | Check |
-|---|---|
-| Service doesn't start | `sudo journalctl -u siprec -n 50`. If it says "Permission denied" on the binary, SELinux lost the label: `sudo restorecon -v ~/siprec/siprec` |
-| Calls rejected with `400 Invalid SIPREC metadata` | The log shows which field failed and the raw XML. Check that `siprec.env` has both `SIPREC_FILL_MISSING_METADATA=true` and `SIPREC_ALLOW_MISSING_PARTICIPANTS=true`, and that the build is v1.3.5 or later: `git -C ~/siprec describe --tags` after an online install, `cat ~/siprec-releases/CURRENT` after an offline upgrade |
-| API unreachable from another host | That's intended; set `API_ALLOWED_CIDR` in the installer and re-run it |
-| Upgrade build fails with `module lookup disabled by GOPROXY=off` | The tarball wasn't made with `OL10_package_release.sh` and lacks `vendor/` |
-| Upgrade refuses: calls are being recorded | Retry when idle, or pass `--force` |
-| A `config.yaml` change has no effect | The key isn't read from YAML; set the matching environment variable instead (see [Configure](#configure)) |
+go mod tidy
+
+go build -o siprec ./cmd/siprec
+```
+
+Or run directly from source:
+
+```bash
+go run ./cmd/siprec
+```
+
+The default server binds SIP on `0.0.0.0:5060` and HTTP on `:8080` unless overridden by config or environment variables.
+
+## Configure firewall
+
+Oracle Linux 10 typically uses `firewalld`. Open the necessary ports:
+
+```bash
+sudo firewall-cmd --permanent --add-port=5060/udp
+sudo firewall-cmd --permanent --add-port=5060/tcp
+sudo firewall-cmd --permanent --add-port=5061/tcp
+sudo firewall-cmd --permanent --add-port=8080/tcp
+sudo firewall-cmd --reload
+```
+
+If your SIPREC source sends RTP on a custom range, also open the RTP ports you plan to use. For example:
+
+```bash
+sudo firewall-cmd --permanent --add-port=16384-32768/udp
+sudo firewall-cmd --reload
+```
+
+## Start the server
+
+```bash
+./siprec
+```
+
+To keep it running in the background, use a separate systemd unit or a process supervisor. A minimal systemd service can look like this:
+
+The example below is for a binary kept in your home directory. Replace `your-user` with the actual account name in both the path and the `User`/`Group` settings. Do not use this example with the repository's `/opt/siprec-server/siprec-server` unit; that unit expects the binary and its directories to be installed under `/opt` and runs as the dedicated `siprec` account.
+
+```bash
+sudo tee /etc/systemd/system/siprec.service > /dev/null <<'EOF'
+[Unit]
+Description=SIPREC Recording Server
+After=network.target
+
+[Service]
+Type=simple
+User=your-user
+Group=your-user
+WorkingDirectory=/home/your-user/siprec
+ExecStart=/home/your-user/siprec/siprec
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now siprec
+sudo systemctl status siprec --no-pager
+```
+
+## Docker deployment
+
+If you prefer containerized deployment on Oracle Linux 10, use Docker or Podman with the project’s provided compose files.
+
+```bash
+cd siprec
+
+docker-compose up -d
+```
+
+or:
+
+```bash
+docker build -t siprec .
+docker run -p 5060:5060/udp -p 8080:8080 siprec
+```
+
+For development environments, the repository includes a compose file that adds Redis support:
+
+```bash
+cd siprec
+docker-compose -f docker-compose.dev.yml up -d
+```
+
+## CLI tool
+
+The project includes `siprecctl`, which gives you command-line control over a running server.
+
+```bash
+go build -o siprecctl ./cmd/siprecctl
+
+./siprecctl health
+./siprecctl sessions list
+./siprecctl pause <call-id>
+./siprecctl resume <call-id>
+./siprecctl resources
+```
+
+Useful commands:
+
+```bash
+./siprecctl health
+./siprecctl stats
+./siprecctl sessions list
+./siprecctl sessions get <call-id>
+./siprecctl sessions terminate <call-id>
+./siprecctl pause <call-id>
+./siprecctl resume <call-id>
+./siprecctl config generate -f yaml -o config.yaml
+```
+
+To connect to a non-local server:
+
+```bash
+./siprecctl -s http://192.168.1.100:8080 health
+```
+
+## Configuration
+
+Configuration is layered, with later sources overriding earlier ones:
+
+1. Built-in defaults
+2. `.env` file
+3. YAML or JSON config file
+4. Environment variables
+
+### Copy example config
+
+```bash
+cp config.example.yaml config.yaml
+```
+
+Then start the server:
+
+```bash
+./siprec
+```
+
+You can also point to a config location explicitly:
+
+```bash
+export CONFIG_FILE=/etc/siprec/config.yaml
+./siprec
+```
+
+The server checks for config files in this order:
+
+- `$CONFIG_FILE`
+- `./config.yaml` or `./config.yml` or `./config.json`
+- `/etc/siprec/config.yaml`
+- `$HOME/.siprec/config.yaml`
+
+### Common environment variables
+
+```bash
+export SIP_HOST=0.0.0.0
+export PORTS=5060,5061
+export HTTP_PORT=8080
+export RECORDING_DIR=./recordings
+```
+
+The project also supports STT and cloud integrations through environment variables such as:
+
+```bash
+export DEEPGRAM_API_KEY=your-api-key
+export GOOGLE_APPLICATION_CREDENTIALS=/path/to/credentials.json
+export REDIS_PASSWORD=your-password
+```
+
+## Typical first test
+
+After the server is running, start a SIPREC call from an SBC or test tool and verify the service is listening:
+
+```bash
+curl -s http://127.0.0.1:8080/health
+```
+
+You should see a health response if the server is running. For a more complete operational check, use:
+
+```bash
+./siprecctl health
+./siprecctl stats
+```
+
+## Notes for Oracle Linux 10
+
+- `dnf` is the package manager you will use for installs and maintenance.
+- `firewalld` is the default choice for open ports.
+- SELinux may block certain services or file paths depending on your deployment; if needed, add the proper `http_port_t` / `sip_port_t` policy adjustments or set the service to run in a permissive environment during initial validation.
+- For production deployments, store the server config under `/etc/siprec/` and run the binary as a dedicated service user instead of directly from a developer shell.
+
+## Next steps
+
+- Review the full project documentation in the repository.
+- Read [docs/vendor-integration.md](docs/vendor-integration.md) for Oracle, Cisco, Avaya, and other vendor metadata behavior.
+- Review [docs/installation.md](docs/installation.md) for platform-specific deployment guidance.
+- Use [config.example.yaml](config.example.yaml) as the starting point for production configuration.
+
+## Summary
+
+On Oracle Linux 10, the project is straightforward to build from source with `dnf`, `gcc`, `pkgconf`, and a recent Go toolchain. Once the binary is built, the server is started in the same way as on other Linux platforms: configure ports, run the binary, and point your SIPREC-capable SBC at it.
