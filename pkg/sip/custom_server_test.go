@@ -863,3 +863,47 @@ func TestAckRaceConditionSafety(t *testing.T) {
 		sipServer.handleAckMessage(message)
 	})
 }
+
+func TestParseSiprecMetadataFillMissing(t *testing.T) {
+	metadata := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<recording xmlns="urn:ietf:params:xml:ns:recording:1" state="active" sequence="1"/>`)
+	message := &SIPMessage{
+		CallID: "fill-call-1@sbc.example.com",
+		Headers: map[string][]string{
+			"x-calling-participant": {`"Alice" <sip:alice@example.com>`},
+		},
+	}
+
+	newServer := func(fill bool) *CustomSIPServer {
+		logger := logrus.New()
+		logger.SetOutput(io.Discard)
+		handler := &Handler{Logger: logger, Config: &Config{FillMissingMetadata: fill}}
+		return NewCustomSIPServer(logger, handler)
+	}
+
+	t.Run("disabled rejects incomplete metadata", func(t *testing.T) {
+		_, err := newServer(false).parseSiprecMetadata(metadata, message)
+		require.Error(t, err)
+	})
+
+	t.Run("enabled completes metadata from SIP signalling", func(t *testing.T) {
+		sipServer := newServer(true)
+		parsed, err := sipServer.parseSiprecMetadata(metadata, message)
+		require.NoError(t, err)
+		require.Equal(t, message.CallID, parsed.SessionID)
+		require.Len(t, parsed.Participants, 1)
+		require.Equal(t, "sip:alice@example.com", parsed.Participants[0].Aor[0].Value)
+
+		session, err := sipServer.createRecordingSession(message.CallID, parsed, logrus.NewEntry(sipServer.logger))
+		require.NoError(t, err)
+		require.Equal(t, message.CallID, session.ID)
+		require.Equal(t, "session_id,participant", session.ExtendedMetadata["metadata_filled_fields"])
+	})
+
+	t.Run("enabled without header continues without participants", func(t *testing.T) {
+		parsed, err := newServer(true).parseSiprecMetadata(metadata, &SIPMessage{CallID: "fill-call-2"})
+		require.NoError(t, err)
+		require.Equal(t, "fill-call-2", parsed.SessionID)
+		require.Empty(t, parsed.Participants)
+	})
+}

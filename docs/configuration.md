@@ -290,6 +290,27 @@ SIP_AUTH_REALM=secure.example.com
 SIP_AUTH_USERS=sbc-primary:$(cat /run/secrets/sbc_password)
 ```
 
+### Incomplete SIPREC Metadata
+
+By default, an INVITE whose rs-metadata has no recording session ID or no participants is rejected with `400 Bad Request - Invalid SIPREC metadata`, as RFC 7865/7866 require both. Some recording clients send incomplete metadata. For those, you can have the server complete it from SIP signalling instead.
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `SIPREC_FILL_MISSING_METADATA` | Complete rs-metadata that lacks a session ID or participants instead of rejecting it | `false` |
+
+When enabled, values already in the metadata are never overwritten. Only missing values are filled:
+
+- **Session ID**: the SIP `Call-ID` of the dialog. It is used for the recording session ID, a `<session>` element and `<sessionrecordingassoc>`. The Call-ID does not change across digest challenges or re-INVITEs, so the ID stays stable for the whole call.
+- **Participant**: taken from the `X-Calling-Participant` header, which takes a name-addr (`"Alice" <sip:alice@example.com>`) or a bare URI (`sip:alice@example.com`, `tel:+15551234567`). It is added with `participant_id="calling-participant"` and is not linked to any stream. If the header is absent, the call is recorded without participants and a warning is logged.
+
+`From` and `P-Asserted-Identity` are deliberately not used for the participant. On a SIPREC INVITE they usually identify the recording client (the SBC), not a party of the recorded call. If your SBC knows the calling party, add the header with a header-manipulation rule, for example copying the original call's `P-Asserted-Identity` into `X-Calling-Participant`.
+
+Filled sessions are logged with a warning and carry `metadata_filled_fields` (e.g. `session_id,participant`) in their extended metadata, so they can be told apart downstream.
+
+```bash
+SIPREC_FILL_MISSING_METADATA=true
+```
+
 ## Recording
 
 | Variable | Description | Default |
