@@ -225,6 +225,7 @@ export REDIS_PASSWORD=your-password
 | `RTP_TIMEOUT` | RTP inactivity timeout before a call is dropped | `30s` |
 | `RTP_BIND_IP` | Specific IP address to bind RTP listener to (empty = all interfaces) | `` |
 | `ENABLE_SRTP` | Enable SRTP support | `false` |
+| `SIPREC_FILL_MISSING_METADATA` | Complete rs-metadata missing a session ID (from `Call-ID`) or participants (from the `X-Calling-Participant` header) instead of rejecting it. See [configuration docs](docs/configuration.md#incomplete-siprec-metadata) | `false` |
 
 ### Speech-to-Text
 
