@@ -1234,7 +1234,7 @@ func (s *CustomSIPServer) handleSiprecInvite(message *SIPMessage) {
 			attribute.Int("siprec.metadata.bytes", len(rsMetadata)),
 		))
 		var err error
-		parsedMetadata, err = s.parseSiprecMetadata(rsMetadata, message.ContentType)
+		parsedMetadata, err = s.parseSiprecMetadata(rsMetadata, message)
 		if err != nil {
 			metadataSpan.RecordError(err)
 			metadataSpan.End()
@@ -2075,7 +2075,7 @@ func (s *CustomSIPServer) handleSiprecReInvite(message *SIPMessage, callState *C
 
 	if rsMetadata != nil {
 		// Parse the updated metadata
-		parsedMetadata, err := s.parseSiprecMetadata(rsMetadata, message.ContentType)
+		parsedMetadata, err := s.parseSiprecMetadata(rsMetadata, message)
 		if err != nil {
 			reinviteSpan.RecordError(err)
 			callScope.RecordError(err)
@@ -3039,7 +3039,7 @@ func (s *CustomSIPServer) handleUpdateMessage(message *SIPMessage) {
 			_, rsMetadata = s.extractSiprecContent(message.Body, contentType)
 		}
 		if len(rsMetadata) > 0 {
-			parsedMetadata, err := s.parseSiprecMetadata(rsMetadata, contentType)
+			parsedMetadata, err := s.parseSiprecMetadata(rsMetadata, message)
 			if err != nil {
 				logger.WithError(err).Warn("Failed to parse SIPREC metadata in UPDATE")
 			} else if err := s.updateRecordingSession(callState.RecordingSession, parsedMetadata, logger); err != nil {
@@ -4243,8 +4243,10 @@ func (s *CustomSIPServer) extractSiprecContent(body []byte, contentType string) 
 	return sdpData, rsMetadata
 }
 
-// parseSiprecMetadata parses raw SIPREC metadata bytes into RSMetadata structure
-func (s *CustomSIPServer) parseSiprecMetadata(rsMetadata []byte, contentType string) (*siprec.RSMetadata, error) {
+// parseSiprecMetadata parses raw SIPREC metadata bytes into RSMetadata structure.
+// When FillMissingMetadata is enabled, a missing session ID or participant list
+// is completed from the SIP message before validation.
+func (s *CustomSIPServer) parseSiprecMetadata(rsMetadata []byte, message *SIPMessage) (*siprec.RSMetadata, error) {
 	// Parse the XML metadata using a decoder that rejects entity expansion (XXE protection)
 	var metadata siprec.RSMetadata
 	decoder := xml.NewDecoder(bytes.NewReader(rsMetadata))
@@ -4254,7 +4256,23 @@ func (s *CustomSIPServer) parseSiprecMetadata(rsMetadata []byte, contentType str
 		return nil, fmt.Errorf("failed to unmarshal SIPREC metadata XML: %w", err)
 	}
 
-	validation := siprec.ValidateSiprecMessage(&metadata)
+	var validationOpts siprec.ValidationOptions
+	if s.handler != nil && s.handler.Config != nil && s.handler.Config.FillMissingMetadata {
+		siprec.FillMissing(&metadata, siprec.FillContext{
+			CallID:             message.CallID,
+			CallingParticipant: s.getHeaderValue(message, siprec.CallingParticipantHeader),
+		})
+		validationOpts.AllowMissingParticipants = true
+		if len(metadata.FilledFields) > 0 {
+			s.logger.WithFields(logrus.Fields{
+				"call_id":       message.CallID,
+				"session_id":    metadata.SessionID,
+				"filled_fields": metadata.FilledFields,
+			}).Warn("Completed incomplete SIPREC metadata from SIP signalling")
+		}
+	}
+
+	validation := siprec.ValidateSiprecMessageWithOptions(&metadata, validationOpts)
 	if len(validation.Errors) > 0 {
 		s.logger.WithField("raw_metadata", string(rsMetadata)).Error("SIPREC metadata validation failed – raw XML body")
 		return nil, fmt.Errorf("critical SIPREC metadata validation failure: %v", validation.Errors)
@@ -4339,6 +4357,10 @@ func (s *CustomSIPServer) createRecordingSession(sipCallID string, metadata *sip
 
 	if s.handler != nil && len(s.handler.Config.MetadataCallbackURLs) > 0 {
 		session.Callbacks = append(session.Callbacks, s.handler.Config.MetadataCallbackURLs...)
+	}
+
+	if len(metadata.FilledFields) > 0 {
+		session.ExtendedMetadata["metadata_filled_fields"] = strings.Join(metadata.FilledFields, ",")
 	}
 
 	session.StateReason = strings.TrimSpace(metadata.Reason)
