@@ -1,5 +1,6 @@
-# IZI SIPREC Server
+# Fork of IZI SIPREC Server
 
+Please support the original, this contains some workarounds to function in specific envs.
 > An open-source SIPREC recording server written in Go. Point your SBC at it, get recordings out.
 
 [![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go)](https://go.dev/)
