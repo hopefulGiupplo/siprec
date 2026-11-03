@@ -150,3 +150,6 @@ examples/deepgram_integration/deepgram_integration
 examples/google_integration/google_integration
 examples/nat_traversal/nat_traversal
 examples/streaming_response/streaming_response
+
+# Claude context files
+CLAUDE.md

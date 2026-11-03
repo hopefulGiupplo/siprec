@@ -141,6 +141,7 @@ SERVICE=siprec
 UNIT_FILE=/etc/systemd/system/siprec.service
 DROPIN_DIR=/etc/systemd/system/siprec.service.d # created by `systemctl edit siprec`
 SIPREC_DIR="$TARGET_HOME/siprec"
+RELEASES_DIR="$TARGET_HOME/siprec-releases" # created by OL10_upgrade_call-recording_server.sh
 SELINUX_PATH="$SIPREC_DIR/siprec"
 SIPRECCTL_BIN=/usr/local/bin/siprecctl
 CONFIG_DIR=/etc/siprec
@@ -229,7 +230,7 @@ if $BACKUP && ((${#backup_paths[@]})); then
 elif ! $BACKUP && ((${#backup_paths[@]})); then
 	echo "  - NO BACKUP: recordings, keys, config and logs will be lost"
 fi
-echo "  - delete $SIPREC_DIR, $CONFIG_DIR, $LOG_DIR, $SIPRECCTL_BIN and $LOGROTATE_FILE"
+echo "  - delete $SIPREC_DIR, $RELEASES_DIR, $CONFIG_DIR, $LOG_DIR, $SIPRECCTL_BIN and $LOGROTATE_FILE"
 echo "  - remove the SELinux file context for $SELINUX_PATH"
 echo "  - close firewall ports ${FIREWALL_PORTS[*]} and rich rules for port $HTTP_PORT"
 echo "    (check nothing else on this host uses them)"
@@ -296,7 +297,7 @@ fi
 if $BACKUP && ((${#backup_paths[@]})); then
 	BACKUP_DIR="${BACKUP_DIR:-$TARGET_HOME}"
 	case "$BACKUP_DIR/" in
-	"$SIPREC_DIR"/* | "$CONFIG_DIR"/* | "$LOG_DIR"/*) die "--backup-dir must not be inside a directory this script deletes" ;;
+	"$SIPREC_DIR"/* | "$RELEASES_DIR"/* | "$CONFIG_DIR"/* | "$LOG_DIR"/*) die "--backup-dir must not be inside a directory this script deletes" ;;
 	esac
 	archive="$BACKUP_DIR/siprec-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
 
@@ -369,6 +370,7 @@ fi
 
 log "Deleting siprec files"
 safe_rm "$SIPREC_DIR"
+safe_rm "$RELEASES_DIR"
 safe_rm "$CONFIG_DIR"
 safe_rm "$LOG_DIR"
 safe_rm "$SIPRECCTL_BIN"
