@@ -2,7 +2,7 @@
 
 How to install, upgrade and remove our build of the IZI SIPREC recording server on Oracle Linux 10.
 
-Our build is the `main` branch of [hopefulGiupplo/siprec](https://github.com/hopefulGiupplo/siprec). It adds one feature to upstream: with `SIPREC_FILL_MISSING_METADATA=true`, an INVITE whose SIPREC metadata lacks a session ID or participants is completed instead of rejected (details in [Missing metadata](#missing-metadata)). A branch without that commit silently ignores the setting, so always deploy a ref that contains it.
+Our build is the `callrecording` branch of [hopefulGiupplo/siprec](https://github.com/hopefulGiupplo/siprec), until it is merged into `main`. It adds one feature to upstream: with `SIPREC_FILL_MISSING_METADATA=true`, an INVITE whose SIPREC metadata lacks a session ID or participants is completed instead of rejected (details in [Missing metadata](#missing-metadata)). A branch without that commit silently ignores the setting, so always deploy a ref that contains it.
 
 ## Scripts
 
@@ -70,7 +70,7 @@ For servers without internet access. Only the `siprec` and `siprecctl` binaries 
 
 1. **On a connected machine**, in a clone of this repository, package the ref to deploy:
    ```bash
-   ./OL10_package_release.sh upstream/main    # or a tag; produces siprec-<version>-<commit>.tar.gz and .sha256
+   ./OL10_package_release.sh callrecording    # or any ref; produces siprec-<version>-<commit>.tar.gz and .sha256
    ```
    The tarball contains the source plus every Go module it needs, so the server doesn't need any modules cached. Only committed changes are included. Make sure the ref contains the missing-metadata commit; packaging a branch without it ships a server that silently ignores `SIPREC_FILL_MISSING_METADATA`.
 2. Copy both files to the server, into the same directory.
