@@ -6,7 +6,10 @@
 # The host must already have been set up by OL10_build_call-recording_server.sh:
 # Go, the build prerequisites and the Go module cache are reused. Only the
 # siprec and siprecctl binaries are replaced; config, env file, service unit,
-# firewall and recordings are left as they are.
+# firewall and recordings are left as they are. The one exception: if the new
+# release splits out SIPREC_ALLOW_MISSING_PARTICIPANTS and the env file enables
+# SIPREC_FILL_MISSING_METADATA without it, the variable is added, so calls the
+# old build accepted are not rejected after the upgrade.
 #
 # Run it as the account that owns the service:
 #   ./OL10_upgrade_call-recording_server.sh siprec-<version>.tar.gz
@@ -253,6 +256,18 @@ for lib in libopus libbcg729; do
 		fail_stage "The new build is not linked against $lib; the codec would not be decoded."
 	fi
 done
+
+# Upstream builds no longer accept calls without participants just because
+# SIPREC_FILL_MISSING_METADATA is on; that takes a separate variable. Older
+# builds ignore it, so adding it is safe for --rollback too.
+if [[ -n $ENV_FILE && -f $ENV_FILE ]] &&
+	grep -F 'SIPREC_ALLOW_MISSING_PARTICIPANTS' "$src/pkg/config/config.go" >/dev/null 2>&1 &&
+	grep -E '^SIPREC_FILL_MISSING_METADATA=true$' "$ENV_FILE" >/dev/null &&
+	! grep -E '^SIPREC_ALLOW_MISSING_PARTICIPANTS=' "$ENV_FILE" >/dev/null; then
+	log "Adding SIPREC_ALLOW_MISSING_PARTICIPANTS=true to $ENV_FILE"
+	printf '%s\n' '# Accept calls that still have no participant after filling (no usable header)' \
+		'SIPREC_ALLOW_MISSING_PARTICIPANTS=true' | sudo tee -a "$ENV_FILE" >/dev/null
+fi
 
 # ---------------------------------------------------------------------------
 # 3. Swap binaries and restart, rolling back if unhealthy
