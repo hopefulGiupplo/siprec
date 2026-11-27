@@ -210,6 +210,8 @@ type NetworkConfig struct {
 	// Complete rs-metadata missing a session ID (from the SIP Call-ID) or
 	// participants (from the X-Calling-Participant header) instead of rejecting it
 	FillMissingSIPRECMetadata bool `json:"fill_missing_siprec_metadata" yaml:"fill_missing_siprec_metadata" env:"SIPREC_FILL_MISSING_METADATA" default:"false"`
+	// Explicit compatibility option for SRCs that provide no participant identity.
+	AllowMissingSIPRECParticipants bool `json:"allow_missing_siprec_participants" yaml:"allow_missing_siprec_participants" env:"SIPREC_ALLOW_MISSING_PARTICIPANTS" default:"false"`
 
 	// STUN servers for NAT traversal
 	STUNServers []string `json:"stun_servers" env:"STUN_SERVER"`
@@ -522,23 +524,26 @@ type SpeechmaticsSTTConfig struct {
 	// Speechmatics auth token
 	APIKey string `json:"api_key" env:"SPEECHMATICS_API_KEY"`
 
-	// Base API URL
-	BaseURL string `json:"base_url" env:"SPEECHMATICS_API_URL" default:"https://asr.api.speechmatics.com/v2"`
+	// Real-time WebSocket URL
+	WSURL string `json:"ws_url" env:"SPEECHMATICS_WS_URL" default:"wss://eu.rt.speechmatics.com/v2"`
 
-	// Language code (e.g., en-US)
-	Language string `json:"language" env:"SPEECHMATICS_LANGUAGE" default:"en-US"`
+	// Language code (e.g., en)
+	Language string `json:"language" env:"SPEECHMATICS_LANGUAGE" default:"en"`
 
-	// Model (e.g., universal, meetings, etc.)
-	Model string `json:"model" env:"SPEECHMATICS_MODEL" default:"universal"`
+	// Model (e.g., enhanced, standard)
+	Model string `json:"model" env:"SPEECHMATICS_MODEL" default:"enhanced"`
+
+	// Audio encoding (pcm_s16le, pcm_f32le, mulaw)
+	Encoding string `json:"encoding" env:"SPEECHMATICS_ENCODING" default:"pcm_s16le"`
+
+	// Audio sample rate in Hz
+	SampleRate int `json:"sample_rate" env:"SPEECHMATICS_SAMPLE_RATE" default:"8000"`
 
 	// Enable speaker diarization
 	EnableDiarization bool `json:"enable_diarization" env:"SPEECHMATICS_ENABLE_DIARIZATION" default:"false"`
 
 	// Enable punctuation
 	EnablePunctuation bool `json:"enable_punctuation" env:"SPEECHMATICS_ENABLE_PUNCTUATION" default:"true"`
-
-	// Enable channel separation
-	EnableChannelSeparation bool `json:"enable_channel_separation" env:"SPEECHMATICS_CHANNEL_SEPARATION" default:"false"`
 
 	// Request timeout
 	Timeout time.Duration `json:"timeout" env:"SPEECHMATICS_TIMEOUT" default:"60s"`
@@ -557,6 +562,12 @@ type AzureSTTConfig struct {
 
 	// Language
 	Language string `json:"language" env:"AZURE_STT_LANGUAGE" default:"en-US"`
+
+	// Audio sample rate in Hz
+	SampleRate int `json:"sample_rate" env:"AZURE_STT_SAMPLE_RATE" default:"8000"`
+
+	// Audio encoding (pcm, mulaw, alaw)
+	Encoding string `json:"encoding" env:"AZURE_STT_ENCODING" default:"pcm"`
 
 	// Endpoint URL (for custom endpoints)
 	EndpointURL string `json:"endpoint_url" env:"AZURE_STT_ENDPOINT"`
@@ -1599,6 +1610,7 @@ func loadNetworkConfig(logger *logrus.Logger, config *NetworkConfig) error {
 	config.RequireTLSOnly = getEnvBool("SIP_REQUIRE_TLS", false)
 	config.RequireSRTP = getEnvBool("SIP_REQUIRE_SRTP", false)
 	config.FillMissingSIPRECMetadata = getEnvBool("SIPREC_FILL_MISSING_METADATA", false)
+	config.AllowMissingSIPRECParticipants = getEnvBool("SIPREC_ALLOW_MISSING_PARTICIPANTS", false)
 
 	// If TLS is enabled, ensure certificates are provided
 	if config.EnableTLS && (config.TLSCertFile == "" || config.TLSKeyFile == "") {
@@ -3078,6 +3090,8 @@ func loadAzureSTTConfig(logger *logrus.Logger, config *AzureSTTConfig) error {
 	config.SubscriptionKey = getEnv("AZURE_SPEECH_KEY", "")
 	config.Region = getEnv("AZURE_SPEECH_REGION", "")
 	config.Language = getEnv("AZURE_STT_LANGUAGE", "en-US")
+	config.SampleRate = getEnvInt("AZURE_STT_SAMPLE_RATE", 8000)
+	config.Encoding = getEnv("AZURE_STT_ENCODING", "pcm")
 	config.EndpointURL = getEnv("AZURE_STT_ENDPOINT", "")
 	config.EnableDetailedResults = getEnvBool("AZURE_STT_DETAILED_RESULTS", true)
 	config.ProfanityFilter = getEnv("AZURE_STT_PROFANITY_FILTER", "masked")
@@ -3196,12 +3210,13 @@ func loadElevenLabsSTTConfig(logger *logrus.Logger, config *ElevenLabsSTTConfig)
 func loadSpeechmaticsSTTConfig(logger *logrus.Logger, config *SpeechmaticsSTTConfig) error {
 	config.Enabled = getEnvBool("SPEECHMATICS_STT_ENABLED", false)
 	config.APIKey = getEnv("SPEECHMATICS_API_KEY", "")
-	config.BaseURL = getEnv("SPEECHMATICS_API_URL", "https://asr.api.speechmatics.com/v2")
-	config.Language = getEnv("SPEECHMATICS_LANGUAGE", "en-US")
-	config.Model = getEnv("SPEECHMATICS_MODEL", "universal")
+	config.WSURL = getEnv("SPEECHMATICS_WS_URL", "wss://eu.rt.speechmatics.com/v2")
+	config.Language = getEnv("SPEECHMATICS_LANGUAGE", "en")
+	config.Model = getEnv("SPEECHMATICS_MODEL", "enhanced")
+	config.Encoding = getEnv("SPEECHMATICS_ENCODING", "pcm_s16le")
+	config.SampleRate = getEnvInt("SPEECHMATICS_SAMPLE_RATE", 8000)
 	config.EnableDiarization = getEnvBool("SPEECHMATICS_ENABLE_DIARIZATION", false)
 	config.EnablePunctuation = getEnvBool("SPEECHMATICS_ENABLE_PUNCTUATION", true)
-	config.EnableChannelSeparation = getEnvBool("SPEECHMATICS_CHANNEL_SEPARATION", false)
 
 	timeoutStr := getEnv("SPEECHMATICS_TIMEOUT", "60s")
 	timeout, err := time.ParseDuration(timeoutStr)

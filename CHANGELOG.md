@@ -2,6 +2,54 @@
 
 All notable changes to IZI SIPREC will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Prepare and verify every release asset before publishing an immutable release; Helm upload failures now block publication.
+- Inject version, commit, and build time into actual runtime metadata, expose `--version` JSON, and verify portable and Docker artifacts before publication.
+- Document that portable binary archives lack Opus/G.729 decoding and include build notes in the archives.
+- Fix tel: URI parsing for sipgo v1.7+, which stores the subscriber number in `Uri.Raw()` instead of `Uri.Host`.
+
+### Changed
+
+- Upgrade sipgo from v1.6.0 to v1.7.3.
+- Update all Go module dependencies (grpc v1.85.0, pion transport v4.1.3, golang.org/x/crypto v0.59.0, and others).
+
+### Added
+
+- Opt-in SIPREC metadata completion, adapted from hopefulGiupplo/siprec, with validated fallback participant addresses, an independent participant-free recording option, preserved update identity, and provenance without assumed consent.
+- Oracle Linux 10 deployment notes covering pinned upstream builds, native codec prerequisites, systemd, SELinux, and installation-owned firewall rules.
+
+## [1.3.5] - 2026-11-24
+
+### Fixed
+
+- Replace Speechmatics batch HTTP provider with real-time WebSocket streaming API (#48). The previous implementation sent audio to the batch `/v2/jobs` endpoint, which does not support live transcription and failed with HTTP/2 PROTOCOL_ERROR.
+- Handle Speechmatics `Info` messages (concurrent_session_usage, recognition_quality) that arrive before `RecognitionStarted`.
+- Fix `punctuation_overrides.permitted_marks` to use `[]string` per the Speechmatics API spec.
+
+### Changed
+
+- Add `sample_rate` and `encoding` configuration fields to the Speechmatics provider so the audio format is correctly communicated to the real-time API.
+- Speechmatics provider now implements `EnhancedStreamingProvider` with connection tracking, keepalive, and graceful shutdown.
+
+## [1.3.4] - 2026-11-03
+
+### Fixed
+
+- Handle Whisper temporary-file close errors and enable certificate and hostname verification in the local TLS test client.
+- Align runtime, Helm, Kubernetes, and AMQP metadata with release 1.3.4.
+
+- Fix Whisper call-end transcription and canceled-context failures (#47), with bounded inference timeouts and empty-input handling.
+- Preserve buffered audio across call teardown in open-source HTTP and CLI transcription backends.
+- Keep live STT streams independent of short circuit-breaker request timeouts; caller cancellation no longer counts as a dependency failure.
+- Fix enhanced Google stream completion, final audio delivery, error propagation, and transport cleanup.
+- Avoid Deepgram HTTP fallback after caller cancellation and handle missing Whisper configuration without panicking.
+- Remove local assistant configuration, TokenSave state, and a generated binary from version control; expand ignore rules.
+
+
+
 ## [1.3.1] - 2026-08-07
 
 ### Fixed

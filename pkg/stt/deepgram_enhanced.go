@@ -3,6 +3,7 @@ package stt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -101,6 +102,7 @@ type DeepgramConnection struct {
 	callUUID      string
 	conn          *websocket.Conn
 	mutex         sync.RWMutex
+	writeMu       sync.Mutex // serializes all WebSocket writes
 	lastActivity  time.Time
 	active        bool
 	cancel        context.CancelFunc
@@ -396,6 +398,9 @@ func (p *DeepgramProviderEnhanced) StreamToText(ctx context.Context, audioStream
 	// Try WebSocket streaming first, fallback to HTTP if needed
 	err = p.streamWithWebSocket(ctx, audioStream, callUUID)
 	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return err
+		}
 		p.logger.WithError(err).Warn("WebSocket streaming failed, falling back to HTTP")
 
 		// Update circuit breaker
@@ -764,7 +769,7 @@ func (c *DeepgramConnection) handleMessages(callback func(string, string, bool, 
 
 	for {
 		// Set read deadline to detect stale connections
-		c.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		_ = c.conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 
 		_, messageBytes, err := c.conn.ReadMessage()
 		if err != nil {
@@ -951,16 +956,22 @@ func (c *DeepgramConnection) streamAudio(ctx context.Context, audioStream io.Rea
 				}
 
 				// Send close frame
-				if err := c.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")); err != nil {
+				c.writeMu.Lock()
+				err := c.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+				c.writeMu.Unlock()
+				if err != nil {
 					c.logger.WithError(err).Debug("Failed to send close message")
 				}
 
 				return nil
 			}
 
-			// Thread-safe write with timeout
-			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := c.conn.WriteMessage(websocket.BinaryMessage, audioData); err != nil {
+			// Serialized write with timeout
+			c.writeMu.Lock()
+			_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			err := c.conn.WriteMessage(websocket.BinaryMessage, audioData)
+			c.writeMu.Unlock()
+			if err != nil {
 				return fmt.Errorf("failed to send audio data: %w", err)
 			}
 
@@ -990,9 +1001,12 @@ func (c *DeepgramConnection) sendFinalizeMessage() {
 		return
 	}
 
-	c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	if err := c.conn.WriteMessage(websocket.TextMessage, msgBytes); err != nil {
-		c.logger.WithError(err).Debug("Failed to send finalize message")
+	c.writeMu.Lock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	writeErr := c.conn.WriteMessage(websocket.TextMessage, msgBytes)
+	c.writeMu.Unlock()
+	if writeErr != nil {
+		c.logger.WithError(writeErr).Debug("Failed to send finalize message")
 		return
 	}
 
@@ -1018,8 +1032,11 @@ func (c *DeepgramConnection) keepAlive() {
 			}
 
 			// Send ping message
-			c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-			if err := c.conn.WriteMessage(websocket.PingMessage, []byte{}); err != nil {
+			c.writeMu.Lock()
+			_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			err := c.conn.WriteMessage(websocket.PingMessage, []byte{})
+			c.writeMu.Unlock()
+			if err != nil {
 				c.logger.WithError(err).Debug("Failed to send keepalive ping")
 				return
 			}
@@ -1053,8 +1070,10 @@ func (c *DeepgramConnection) close() {
 
 		// Close WebSocket connection with proper close frame
 		if c.conn != nil {
-			c.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-			c.conn.Close()
+			c.writeMu.Lock()
+			_ = c.conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+			c.writeMu.Unlock()
+			_ = c.conn.Close()
 		}
 
 		// Drain and close audio channel to prevent goroutine leaks

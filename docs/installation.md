@@ -1,6 +1,6 @@
 # Installation Guide
 
-This guide covers installing IZI SIPREC v1.3.1 on various platforms.
+This guide covers installing IZI SIPREC v1.3.5 on various platforms.
 
 ## System Requirements
 
@@ -243,7 +243,7 @@ sudo firewall-cmd --reload
 curl http://localhost:8080/health
 
 # Expected response:
-# {"status":"healthy","version":"1.3.1",...}
+# {"status":"healthy","version":"1.3.5",...}
 
 # Using siprecctl
 siprecctl health
@@ -362,3 +362,11 @@ localhost callbacks in development, use the actual host IP instead.
 - [Audio Pipeline](audio-pipeline.md) - RTP processing architecture
 - [Vendor Integration](vendor-integration.md) - SBC-specific setup
 - [API Reference](api.md) - HTTP API documentation
+
+## Oracle Linux 10
+
+See the [Oracle Linux 10 deployment notes](oracle-linux-10.md) for pinned builds, native codec prerequisites, systemd, SELinux, and firewall considerations.
+
+## Downloaded binary codec limitations
+
+Standalone release archives are built without CGO and cannot decode Opus or G.729. Use the Docker image or a native CGO build when your SBC negotiates either codec. See [release artifacts and verification](release-artifacts.md) for build metadata, checksums, and publication behavior.

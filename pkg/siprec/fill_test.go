@@ -2,7 +2,9 @@ package siprec
 
 import (
 	"encoding/xml"
+	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -119,4 +121,69 @@ func TestFilledFieldsNotSerialised(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, response, `session="call-6"`)
 	assert.NotContains(t, response, "FilledFields")
+}
+
+func TestFillMissingRejectsInvalidParticipantHeaders(t *testing.T) {
+	for _, value := range []string{"Alice", "<sip:alice@example.com", "sip:alice@", "sip:alice@bad host", "http://example.com", "*", "sip:a:password@example.com", "<sip:a@example.com>, <sip:b@example.com>", "<sip:a@example.com> garbage", "sip:a@example.com\r\nX-Injected: yes", "tel:5551234", "tel:+abc", "sip:alice@example.com:99999"} {
+		t.Run(value, func(t *testing.T) {
+			metadata := &RSMetadata{}
+			FillMissing(metadata, FillContext{CallID: "call", CallingParticipant: value})
+			require.Empty(t, metadata.Participants)
+			require.NotContains(t, metadata.FilledFields, FilledParticipant)
+		})
+	}
+}
+func TestFillMissingDoesNotGuessAmongSessions(t *testing.T) {
+	metadata := &RSMetadata{Sessions: []RSSession{{ID: "one"}, {ID: "two"}}}
+	FillMissing(metadata, FillContext{CallID: "call"})
+	require.Empty(t, metadata.SessionID)
+	require.Equal(t, "one", metadata.Sessions[0].ID)
+	require.Equal(t, "two", metadata.Sessions[1].ID)
+	require.NotEmpty(t, ValidateSiprecMessage(metadata).Errors)
+}
+func TestFillMissingPreservesEstablishedSession(t *testing.T) {
+	metadata := &RSMetadata{}
+	ctx := FillContext{CallID: "sip-dialog", SessionID: "recording-id", CallingParticipant: "sip:a@example.com"}
+	FillMissing(metadata, ctx)
+	require.Equal(t, "recording-id", metadata.SessionID)
+	require.Equal(t, "sip-dialog", metadata.SessionRecordingAssoc.CallID)
+	require.True(t, metadata.ParticipantSynthesized(CallingParticipantID))
+	fields := append([]string(nil), metadata.FilledFields...)
+	FillMissing(metadata, ctx)
+	require.Equal(t, fields, metadata.FilledFields)
+}
+
+func TestFallbackParticipantAddressEdgeCases(t *testing.T) {
+	for _, value := range []string{"sip:a%XX@example.com", "sip:a%00@example.com", "sip:a%0d%0a@example.com", "sip:a@[example.com]", "tel:+15551234;ext=56", "<tel:+15551234;ext=56>"} {
+		t.Run(value, func(t *testing.T) { _, uri := parseNameAddr(value); require.Empty(t, uri) })
+	}
+	for _, value := range []string{"sip:alice@example.com.", "sips:alice@example.com", "sip:alice@[2001:db8::1]", "sip:alice@example.com;tag=abc"} {
+		t.Run(value, func(t *testing.T) { _, uri := parseNameAddr(value); require.NotEmpty(t, uri) })
+	}
+}
+
+func FuzzFallbackParticipantAddress(f *testing.F) {
+	for _, seed := range []string{"", "sip:alice@example.com", `"Alice" <sip:alice@example.com>;tag=1`, "<tel:+15551234>", "sip:a@[::1]", "<sip:alice@example.com;transport=tcp>", "sip:a%0d%0a@example.com", "<sip:a@example.com>, <sip:b@example.com>", "\x00\xff"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, value string) {
+		_, uri := parseNameAddr(value)
+		if uri == "" {
+			return
+		}
+		if strings.IndexFunc(uri, unicode.IsControl) >= 0 {
+			t.Fatal("accepted control characters")
+		}
+		_, again := parseNameAddr("<" + uri + ">")
+		if again != uri {
+			t.Fatalf("address does not round trip: %q -> %q", uri, again)
+		}
+		metadata := &RSMetadata{}
+		ctx := FillContext{CallID: "dialog", CallingParticipant: value}
+		FillMissing(metadata, ctx)
+		fields := append([]string(nil), metadata.FilledFields...)
+		FillMissing(metadata, ctx)
+		require.Equal(t, fields, metadata.FilledFields)
+		require.Len(t, metadata.Participants, 1)
+	})
 }

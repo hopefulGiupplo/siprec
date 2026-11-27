@@ -252,7 +252,7 @@ func (p *DeepgramProvider) StreamToText(ctx context.Context, audioStream io.Read
 	}).Info("Sending request to Deepgram")
 
 	// Send the request to Deepgram
-	client := &http.Client{}
+	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("failed to send request to Deepgram: %w", err)
@@ -388,8 +388,9 @@ func (p *DeepgramProvider) StreamToText(ctx context.Context, audioStream io.Read
 
 					// Initialize transition smoothing
 					if p.transitionSmoother != nil {
-						oldLang := metadata["detected_language"].(string)
-						p.transitionSmoother.StartTransition(callUUID, oldLang, newLanguage)
+						if oldLang, ok := metadata["detected_language"].(string); ok {
+							p.transitionSmoother.StartTransition(callUUID, oldLang, newLanguage)
+						}
 					}
 
 					p.logger.WithFields(logrus.Fields{

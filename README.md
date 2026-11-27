@@ -18,14 +18,14 @@ Beyond basic recording, it can also transcribe calls in real time (with your cho
 
 For larger deployments, multiple instances can share session state through Redis and scale horizontally behind a load balancer.
 
-**Version:** 1.3.1
+**Version:** 1.3.5
 
 ## Who is this for?
 
 - **Enterprise teams** that need to record calls for QA, training, or regulatory compliance
 - **Contact centers** looking for call analytics, transcription, and compliance monitoring
 - **Telecom operators** who need a recording endpoint behind their SBCs
-- **Organizations with lawful intercept obligations** that require tamper-proof recordings with secure LEA delivery
+- **Developers and integrators** building call recording into SIP-based products
 
 ## Tested With
 
@@ -58,13 +58,13 @@ Speaker diarization runs alongside transcription—voice features are extracted 
 
 Recordings can be encrypted at rest with AES-256-GCM or ChaCha20-Poly1305, with automatic key rotation. PII detection scans transcripts for SSNs, credit card numbers, phone numbers, and email addresses, and can redact them in real time.
 
-The server includes a lawful intercept module with warrant verification, encrypted delivery to LEAs over mutual TLS, and tamper-proof audit logging. PCI DSS and GDPR compliance modes are available, with data export and erasure APIs.
+PCI DSS and GDPR compliance modes are available, with data export and erasure APIs.
 
 SIP signaling supports TLS, and media can be secured with SRTP. Access control uses JWT tokens and API keys with role-based permissions.
 
 ### Analytics & Monitoring
 
-A built-in analytics pipeline does sentiment analysis, keyword detection, and compliance monitoring on transcripts. Results go to Elasticsearch for historical reporting, stream over WebSocket for live dashboards, and publish to AMQP queues.
+A built-in analytics pipeline does sentiment analysis, keyword detection, and compliance monitoring on transcripts. Sentiment runs in one of three modes: **lexicon** (rule-based, zero dependencies — the default), **ml** (calls an external HTTP inference endpoint for real NLU), or **auto** (tries the ML endpoint first, falls back to lexicon if it's down or slow). Results go to Elasticsearch for historical reporting, stream over WebSocket for live dashboards, and publish to AMQP queues.
 
 On the ops side: Prometheus metrics cover SIP, RTP, STT, and AMQP. OpenTelemetry tracing gives end-to-end visibility across distributed setups. MOS scores are calculated in real time using the ITU-T G.107 E-model.
 
@@ -81,6 +81,10 @@ Worker pools auto-size based on available CPUs, and you can set memory limits wi
 ### Operations
 
 Pause and resume recording mid-call via REST API, or submit async transcription jobs through `/api/stt/*`. Health and readiness probes are Kubernetes-compatible. Configuration can be hot-reloaded without restarting via `/api/config` endpoints. Alerts go out via email (SMTP), Slack, PagerDuty, or webhooks. Optional RBAC enforcement is available for API endpoints (`AUTH_RBAC_ENABLED`). CDRs are generated automatically.
+
+## Release artifacts
+
+Standalone release binaries are portable builds without Opus or G.729 decoding. Use Docker or a native CGO build for those codecs. See [artifact capabilities and version verification](docs/release-artifacts.md).
 
 ## Quick Start
 
@@ -137,11 +141,6 @@ siprecctl resume <call-id>
 # View resource usage
 siprecctl resources
 
-# Lawful intercept management
-siprecctl li list
-siprecctl li register --warrant W123 --target +15551234567
-siprecctl li stats
-
 # Generate example config
 siprecctl config generate -f yaml -o config.yaml
 
@@ -159,7 +158,6 @@ siprecctl -s http://192.168.1.100:8080 health
 | `pause-all/resume-all` | Control all recordings |
 | `resources` | Show resource utilization |
 | `config validate/generate/show` | Configuration management |
-| `li list/register/revoke/stats/audit` | Lawful intercept operations |
 
 ## Configuration
 
@@ -329,20 +327,6 @@ generate a least-privilege SAS token.
 | `DIARIZATION_CROSS_SESSION` | Enable cross-session speaker tracking | `false` |
 | `DIARIZATION_PROFILE_RETENTION` | Speaker profile retention in days | `30` |
 
-### Lawful Intercept
-
-| Variable | Description | Default |
-| --- | --- | --- |
-| `LI_ENABLED` | Enable lawful intercept support | `false` |
-| `LI_DELIVERY_ENDPOINT` | Secure LEA delivery endpoint (HTTPS) | - |
-| `LI_ENCRYPTION_KEY_PATH` | Path to encryption key for intercepts | - |
-| `LI_WARRANT_ENDPOINT` | External warrant verification endpoint | - |
-| `LI_AUDIT_LOG_PATH` | Audit log path for intercept operations | `/var/log/siprec/li_audit.log` |
-| `LI_MUTUAL_TLS` | Require mutual TLS for LEA delivery | `true` |
-| `LI_CLIENT_CERT_PATH` | Client certificate for LEA mTLS | - |
-| `LI_CLIENT_KEY_PATH` | Client key for LEA mTLS | - |
-| `LI_RETENTION_DAYS` | Intercept data retention in days | `365` |
-
 ### Analytics
 
 | Variable | Description | Default |
@@ -350,6 +334,10 @@ generate a least-privilege SAS token.
 | `ANALYTICS_ENABLED` | Enable analytics pipeline | `false` |
 | `ELASTICSEARCH_ADDRESSES` | Elasticsearch endpoints | - |
 | `ELASTICSEARCH_INDEX` | Index for analytics | `call-analytics` |
+| `SENTIMENT_MODE` | Sentiment backend: `lexicon`, `ml`, or `auto` | `lexicon` |
+| `SENTIMENT_ENDPOINT` | ML inference URL (required for `ml`/`auto`) | - |
+| `SENTIMENT_MODEL` | Model name hint sent to the inference endpoint | - |
+| `SENTIMENT_TIMEOUT` | ML inference request timeout | `2s` |
 
 ### Alerting
 
@@ -387,7 +375,21 @@ Notifications can be delivered through email (SMTP), Slack, PagerDuty, and gener
    ```
 3. The `/ws/analytics` WebSocket endpoint comes up automatically when `ANALYTICS_ENABLED=true`.
 
-With analytics on, every transcription chunk gets a sentiment score (lexicon-based with negation handling and intensifier support). Results are published to three places: the WebSocket stream, the AMQP queue, and Elasticsearch.
+With analytics on, every transcription chunk gets a sentiment score. By default, sentiment runs in **lexicon** mode (rule-based with negation handling and intensifier support). For real NLU, set `SENTIMENT_MODE=ml` and point `SENTIMENT_ENDPOINT` at any model server that speaks JSON (HuggingFace Inference API, TorchServe, Triton, vLLM, etc.). Use `SENTIMENT_MODE=auto` to try ML first and fall back to lexicon when the endpoint is unreachable. Results are published to three places: the WebSocket stream, the AMQP queue, and Elasticsearch.
+
+### Incomplete SIPREC metadata
+
+For SRCs that send incomplete metadata, builds after v1.3.4 offer two independent compatibility settings. Both are disabled by default:
+
+```yaml
+network:
+  fill_missing_siprec_metadata: false
+  allow_missing_siprec_participants: false
+```
+
+Enable `fill_missing_siprec_metadata` to fill a missing recording ID from the SIP dialog and infer a missing participant from a valid `X-Calling-Participant` header. In-dialog updates preserve the established recording ID. Enable `allow_missing_siprec_participants` separately only when you intend to accept recordings with unknown participants.
+
+These options do not bypass other metadata validation. Inferred participants are marked in the session's provenance and are not assumed to have consented to recording. Only trusted SRCs/SBCs should supply fallback identity headers. Restart after changing either setting. See the [configuration guide](docs/configuration.md#incomplete-siprec-metadata) for environment variables, accepted addresses, and limitations.
 
 ## HTTP API
 
@@ -585,7 +587,6 @@ siprec/
 │   ├── encryption/      # End-to-end encryption
 │   ├── errors/          # Error handling utilities
 │   ├── http/            # HTTP server and API handlers
-│   ├── lawfulintercept/ # Lawful intercept with LEA delivery
 │   ├── media/           # RTP/SRTP and audio processing
 │   ├── messaging/       # AMQP/RabbitMQ client
 │   ├── metrics/         # Prometheus metrics
@@ -593,7 +594,6 @@ siprec/
 │   ├── pii/             # PII detection and redaction
 │   ├── ratelimit/       # HTTP and SIP rate limiting
 │   ├── realtime/        # Real-time analytics pipeline
-│   ├── resources/       # Resource management and limits
 │   ├── security/        # Security and audit logging
 │   ├── session/         # Session management and Redis
 │   ├── sip/             # SIP server and handler
@@ -610,6 +610,7 @@ siprec/
 ## Documentation
 
 - [Installation Guide](docs/installation.md) – Complete setup instructions for all platforms
+- [Oracle Linux 10 Deployment Notes](docs/oracle-linux-10.md) – Pinned builds, codec prerequisites, systemd, SELinux, and firewall setup
 - [Configuration Guide](docs/configuration.md) – All configuration options
 - [Audio Pipeline Architecture](docs/audio-pipeline.md) – RTP processing, G.729 decoding, SSRC validation
 - [Speech-to-Text Integration](docs/stt.md)
@@ -812,6 +813,7 @@ GPL v3 — see [LICENSE](LICENSE) for details.
 
 - [Lance Oreste](https://github.com/loreste)
 - [Ma91Wa](https://github.com/Ma91Wa)
+- [rtcexpert](https://github.com/rtcexpert)
 
 ## Contributing
 
