@@ -108,6 +108,8 @@ RECORDING_COMBINE_LEGS=false
 # Complete rs-metadata that lacks a session ID (from the SIP Call-ID) or
 # participants (from the X-Calling-Participant header) instead of rejecting it
 SIPREC_FILL_MISSING_METADATA=true
+# Accept calls that still have no participant after that (no usable header)
+SIPREC_ALLOW_MISSING_PARTICIPANTS=true
 
 # Logging
 LOG_OUTPUT_FILE=$LOG_DIR/siprec.log

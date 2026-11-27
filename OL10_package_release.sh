@@ -2,12 +2,13 @@
 #
 # Create an offline release tarball for OL10_upgrade_call-recording_server.sh.
 #
-# Run it from the repository on a machine with internet access and Go. The
-# tarball holds the committed source of REF plus every Go module it needs
-# (vendor/), so the offline server does not depend on its module cache. A
-# .sha256 file is written next to it.
+# Run it from inside a clone of the siprec repository (https://github.com/loreste/siprec)
+# on a machine with internet access and Go; the script itself can live
+# anywhere. The tarball holds the committed source of REF plus every Go module
+# it needs (vendor/), so the offline server does not depend on its module
+# cache. A .sha256 file is written next to it.
 #
-#   ./OL10_package_release.sh [REF] [OUTPUT_DIR]   # defaults: HEAD, current directory
+#   cd ~/src/siprec && /path/to/OL10_package_release.sh [REF] [OUTPUT_DIR]   # defaults: HEAD, current directory
 #
 set -Eeuo pipefail
 trap 'echo "ERROR: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
@@ -16,6 +17,10 @@ ref="${1:-HEAD}"
 out_dir="$(realpath "${2:-$PWD}")"
 
 repo="$(git rev-parse --show-toplevel)"
+if ! git -C "$repo" show "$ref:go.mod" 2>/dev/null | grep -E '^module siprec-server$' >/dev/null; then
+	echo "ERROR: $repo at $ref is not the siprec repository; run this from inside a siprec clone" >&2
+	exit 1
+fi
 commit="$(git -C "$repo" rev-parse --short "$ref^{commit}")"
 version="$(git -C "$repo" show "$ref:VERSION" 2>/dev/null | tr -d '[:space:]' || true)"
 name="siprec-${version:-dev}-$commit"

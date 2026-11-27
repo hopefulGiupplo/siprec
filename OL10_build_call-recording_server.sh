@@ -10,8 +10,8 @@ set -Eeuo pipefail
 trap 'echo "ERROR: failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 # --- Settings ----------------------------------------------------------------
-SIPREC_REPO="https://github.com/hopefulGiupplo/siprec.git"
-SIPREC_REF="main"     # branch or tag to build; must contain the changes you want deployed
+SIPREC_REPO="https://github.com/loreste/siprec.git"
+SIPREC_REF="main"     # branch or tag to build, e.g. "v1.3.5"; a tag gives repeatable builds
 GO_VERSION=""         # e.g. "1.26.3"; empty installs the latest stable release
 SIP_PORTS="5060,5061" # SIP listen ports, opened for UDP and TCP
 HTTP_PORT=8080        # REST API and metrics
@@ -102,10 +102,16 @@ if [[ -d $SIPREC_DIR/.git ]]; then
 	log "Updating $SIPREC_DIR to $SIPREC_REF"
 	# Earlier versions of this script ran `go mod tidy`, which rewrites these.
 	git -C "$SIPREC_DIR" checkout -- go.mod go.sum
-	git -C "$SIPREC_DIR" fetch --tags origin
-	git -C "$SIPREC_DIR" checkout "$SIPREC_REF"
-	if git -C "$SIPREC_DIR" symbolic-ref -q HEAD >/dev/null; then
-		git -C "$SIPREC_DIR" pull --ff-only
+
+	# Earlier versions of this script cloned the hopefulGiupplo fork, whose
+	# history has diverged from upstream, so follow SIPREC_REPO and reset the
+	# local branch to the remote one instead of fast-forwarding it.
+	git -C "$SIPREC_DIR" remote set-url origin "$SIPREC_REPO"
+	git -C "$SIPREC_DIR" fetch --prune --tags --force origin
+	if git -C "$SIPREC_DIR" show-ref --verify --quiet "refs/remotes/origin/$SIPREC_REF"; then
+		git -C "$SIPREC_DIR" checkout -B "$SIPREC_REF" "origin/$SIPREC_REF"
+	else
+		git -C "$SIPREC_DIR" checkout --detach "$SIPREC_REF"
 	fi
 else
 	log "Cloning $SIPREC_REPO ($SIPREC_REF)"
@@ -180,6 +186,8 @@ RECORDING_COMBINE_LEGS=false
 # Complete rs-metadata that lacks a session ID (from the SIP Call-ID) or
 # participants (from the X-Calling-Participant header) instead of rejecting it
 SIPREC_FILL_MISSING_METADATA=true
+# Accept calls that still have no participant after that (no usable header)
+SIPREC_ALLOW_MISSING_PARTICIPANTS=true
 
 # Logging
 LOG_OUTPUT_FILE=$LOG_DIR/siprec.log
